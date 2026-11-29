@@ -69,6 +69,10 @@ HOW THE NOTES WORK (follow this exactly, or the sync breaks)
 - A new note in the board folder, with a "list:" property, becomes a new card.
 - Moving a card note into the "_archive" folder archives the card. Nothing is ever deleted.
 - Never change bh_id, bh_board or bh_updated.
+- The board's custom fields are properties named after them (listed in "bh_fields:"). Keep the property names; change
+  only values: a choice takes one of its option names, a date looks like 2026-11-30, a tick box is true or false.
+- "waits_for:" lists the cards a card waits for, as links like ["[[Card name]]"]. Change it only if I ask.
+- Properties starting with "bh_" are the plugin's: never change them. Leave "signoff:" as it is.
 - A card with "pinned: true" is held in its list: don't move or archive it, and don't add or change "pinned" unless
   I ask.
 - Never edit these, because the plugin writes them: the board's own note, the notes already in "Lists", anything in

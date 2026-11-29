@@ -48,6 +48,10 @@ start:
 due: 2026-11-21T17:00:00Z
 done: false
 pinned: true            # only on a pinned card
+Priority: High          # one property per custom field on the board
+Estimate: 3
+bh_fields: [Priority, Estimate]   # don't edit
+waits_for: ["[[Design]]"]         # cards this one waits for
 ---
 The description, in Markdown.
 
@@ -61,6 +65,15 @@ The description, in Markdown.
 ```
 
 - **Edit a note**: the card updates in BoardHydra about 2 seconds after you stop typing.
+- **Custom fields** are properties named after the board's fields. Change a value to change the card; empty it to
+  clear it. A choice takes the option's name, a date looks like `2026-11-30`, a tick box is `true` or `false`. A field
+  named like one of the plugin's own properties (such as `due`) gets ` (field)` added. Make or rename fields in
+  BoardHydra.
+- **Dependencies**: `waits_for:` lists the cards a card waits for, as links, so they connect in the graph. Add or
+  remove links to change it (`waits_for: []` clears it). BoardHydra refuses a loop.
+- **Sign-offs**: a card that needs everyone's sign-off has `signoff: true` and `bh_signed_off:` with who has signed.
+  Sign off in BoardHydra; you can turn the requirement on or off from the note.
+- **Drive files and commits** pinned to a card show as `bh_drive:` and `bh_commits:` links (read-only).
 - **Rename the file**: the card is renamed.
 - **Change `list:`** (the list's name or a link to its note), or drag a card in the Kanban note: the card moves.
 - **Labels are tags** starting with `bh/` (spaces become `-`, so "High priority" is `#bh/High-priority`).
@@ -134,8 +147,8 @@ Pro includes 500 requests a day.
 - **Account required:** you need a BoardHydra account ([boardhydra.com](https://boardhydra.com)).
 - **Payment required:** syncing needs a paid BoardHydra plan, **Pro** or **Business**. The plugin itself is free and open source (MIT).
 - **Network use:** the plugin connects only to your BoardHydra server (`boardhydra.com` unless you change **Server** in
-  the settings), to read and update your boards and receive live updates. It sends nothing anywhere else, and has no
-  telemetry or ads.
+  the settings), to read and update your boards and receive live updates. BoardHydra notes which of your boards the vault reads, to
+  show it next to those boards. The plugin sends nothing anywhere else, and has no telemetry or ads.
 - **Files:** it only reads and writes inside the BoardHydra folder of your vault (set in the settings), plus its own settings file
   and, while **Color the graph by label** is on, the color groups in the graph view's settings (`.obsidian/graph.json`;
   only groups whose query starts with `tag:#bh/` or `[bh_` are changed).
@@ -145,18 +158,17 @@ Its key is stored in this vault's plugin settings (`.obsidian/plugins/boardhydra
 password, and leave it out of public vault backups.
 
 ## Develop
+This repository receives releases: the plugin is developed alongside BoardHydra and published here, so please open an
+issue rather than a pull request.
 ```
 npm install
 npm run dev      # rebuilds main.js on change
 npm test         # note format tests
 npm run build    # type-check + production bundle
 ```
-Copy `main.js`, `manifest.json` and `styles.css` into `<vault>/.obsidian/plugins/boardhydra/` to try it.
-Set **Server** in the settings to a local BoardHydra (`http://localhost:8080`) for testing.
+Copy `main.js`, `manifest.json` and `styles.css` into `<vault>/.obsidian/plugins/boardhydra/` of a test vault to try it,
+and set **Server** in the settings to a local BoardHydra.
 
 ## Release
-1. Bump `version` in `manifest.json` and `package.json`, and add it to `versions.json`.
-2. `npm run build`, then make a GitHub release whose tag is the version (no `v`), with `main.js`, `manifest.json` and `styles.css` attached.
-3. First listing only: at [community.obsidian.md](https://community.obsidian.md), sign in, link the GitHub account that
-   owns this repo, and add the plugin ("Set up and claim"). Review is automatic; fix anything it flags with a new release.
-   Later releases need no submission, Obsidian picks them up from GitHub.
+A pushed version tag (no `v`) runs the workflow, which lints, tests, builds, attests and publishes `main.js`,
+`manifest.json` and `styles.css`. Obsidian picks new releases up from GitHub.

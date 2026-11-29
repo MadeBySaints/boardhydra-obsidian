@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { parse, stringify } from 'yaml'
-import { LABEL_COLORS, checklistNotes, labelTag, listRequestName, newLabels, noteToPatch, pickLabelColor, parseIndex, parseNote, posBetween, renderBoardNote, renderCard, renderGuideNote, renderIndex, renderListNote, safeName, unlink, holdPinned, planIndexMoves, splitPatch } from '../src/format'
+import { LABEL_COLORS, checklistNotes, labelTag, listRequestName, newLabels, noteToPatch, pickLabelColor, parseIndex, parseNote, posBetween, renderBoardNote, renderCard, renderGuideNote, renderIndex, renderListNote, safeName, unlink, holdPinned, planIndexMoves, splitPatch, depChanges, fieldKeys, fieldFromNote } from '../src/format'
 import type { BHCard } from '../src/types'
 
 const yaml = { parse: (s: string) => parse(s), stringify: (o: any) => stringify(o) }
@@ -392,3 +392,74 @@ test('which notes in Lists/ ask for a new list', () => {
   assert.equal(listRequestName('x', '_mine', yaml), null)
   assert.equal(listRequestName(renderListNote('b', ctx.lists[0], '[[B]]', []), 'To do', yaml), null)
 })
+
+// ---------- BoardHydra 0.4.0: fields, dependencies, sign-offs, files ----------
+
+const fields = [
+  { id: 'fp', idBoard: 'b', name: 'Priority', kind: 'select' as const, options: [{ id: 'hi', name: 'High' }, { id: 'lo', name: 'Low' }], pos: 1 },
+  { id: 'fe', idBoard: 'b', name: 'Estimate', kind: 'number' as const, pos: 2 },
+  { id: 'fd', idBoard: 'b', name: 'due', kind: 'date' as const, pos: 3 }, // clashes with the card's own due date
+  { id: 'fc', idBoard: 'b', name: 'Checked', kind: 'checkbox' as const, pos: 4 },
+  { id: 'ft', idBoard: 'b', name: 'Client', kind: 'text' as const, pos: 5 },
+]
+const other: BHCard = { ...card, id: 'c2', name: 'Design', desc: '', checklists: [], links: [] }
+const full = {
+  ...ctx,
+  fields,
+  deps: [{ id: 'c1:c2', idBoard: 'b', idCard: 'c1', idBlocker: 'c2' }],
+  cardLink: (id: string) => (id === 'c2' ? '[[BoardHydra/B/Design|Design]]' : undefined),
+  findCard: (t: string) => (['BoardHydra/B/Design', 'Design'].includes(t) ? 'c2' : t === 'Third' ? 'c3' : undefined),
+  cloudFiles: [{ id: 'f', idCard: 'c1', idBoard: 'b', name: 'Plan', url: 'https://docs.google.com/d/1' }],
+  commits: [{ id: 'm', idCard: 'c1', idBoard: 'b', url: 'https://github.com/a/b/commit/1' }],
+}
+const rich: BHCard = { ...card, fields: { fp: 'hi', fe: 3, fd: '2026-12-01', fc: true }, signoff: true, signoffs: [{ idMember: 'u1', at: '2026-11-28T10:00:00Z' }] }
+
+test('field properties avoid the plugin’s own names', () => {
+  assert.deepEqual(fieldKeys(fields).map((k) => k.key), ['Priority', 'Estimate', 'due (field)', 'Checked', 'Client'])
+})
+
+test('a card with fields, dependencies, sign-off and files renders and parses back to no changes', () => {
+  const text = renderCard(rich, full, yaml)
+  for (const line of [/\nPriority: High\n/, /\nEstimate: 3\n/, /due \(field\): 2026-12-01/, /\nChecked: true\n/, /\nClient: ""\n/, /\nsignoff: true\n/, /waits_for:/, /bh_drive:/, /bh_commits:/, /bh_signed_off:/]) assert.match(text, line)
+  const parsed = parseNote(text, yaml)
+  assert.deepEqual(noteToPatch(parsed, safeName(rich.name), rich, full, genId).patch, {})
+  assert.deepEqual(depChanges(parsed, rich, full), { add: [], remove: [], warnings: [] })
+})
+
+test('edited field properties become a patch; bad values only warn', () => {
+  const text = renderCard(rich, full, yaml).replace('Priority: High', 'Priority: low').replace('Estimate: 3', 'Estimate: lots').replace('Checked: true', 'Checked: false').replace('Client: ""', 'Client: Acme').replace('signoff: true', 'signoff: false')
+  const r = noteToPatch(parseNote(text, yaml), safeName(rich.name), rich, full, genId)
+  assert.deepEqual(r.patch.fields, { fp: 'lo', fc: null, ft: 'Acme' })
+  assert.equal(r.patch.signoff, false)
+  assert.deepEqual(r.warnings, ['“Estimate” needs a number'])
+  assert.deepEqual(fieldFromNote(fields[0], ''), { value: null })
+  assert.match(fieldFromNote(fields[2], 'tomorrow').error ?? '', /date like/)
+})
+
+test('a note without the properties changes no field', () => {
+  const old = renderCard(card, ctx, yaml)
+  assert.deepEqual(noteToPatch(parseNote(old, yaml), safeName(card.name), rich, full, genId).patch.fields, undefined)
+})
+
+test('your own property keeps its value until the card has one; a deleted field’s property goes', () => {
+  const mine = renderCard(card, full, yaml, { Client: 'my note', hobby: 'x' })
+  assert.match(mine, /Client: my note/)
+  assert.deepEqual(noteToPatch(parseNote(mine, yaml), safeName(card.name), card, full, genId).patch.fields, { ft: 'my note' })
+  const before = parseNote(renderCard(rich, full, yaml), yaml).fm
+  const after = renderCard(rich, { ...full, fields: fields.filter((f) => f.id !== 'fe') }, yaml, before)
+  assert.doesNotMatch(after, /Estimate/)
+  const kept = renderCard(rich, full, yaml, { ...before, hobby: 'x' })
+  assert.match(kept, /hobby: x/)
+})
+
+test('waits_for adds and removes; an unmatched link removes nothing', () => {
+  const note = (v: string) => parseNote(`---\nbh_id: c1\n${v}\n---\n`, yaml)
+  assert.deepEqual(depChanges(note('waits_for: ["[[Third]]"]'), rich, full), { add: ['c3'], remove: ['c2'], warnings: [] })
+  assert.deepEqual(depChanges(note('waits_for: []'), rich, full).remove, ['c2'])
+  assert.deepEqual(depChanges(note('waits_for: [[Design]]'), rich, full), { add: [], remove: [], warnings: [] })
+  const unsure = depChanges(note('waits_for: ["[[Gone]]", "[[Third]]"]'), rich, full)
+  assert.deepEqual([unsure.add, unsure.remove, unsure.warnings.length], [['c3'], [], 1])
+  assert.deepEqual(depChanges(note('done: false'), rich, full), { add: [], remove: [], warnings: [] })
+  assert.equal(other.id, 'c2')
+})
+

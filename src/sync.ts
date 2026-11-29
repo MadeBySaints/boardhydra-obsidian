@@ -1,9 +1,9 @@
 import { App, Notice, TAbstractFile, TFile, TFolder, normalizePath, parseYaml, stringifyYaml } from 'obsidian'
 import { Api, ApiError } from './api'
-import { BoardCtx, LABEL_COLORS, Missing, Yaml, cardOrder, checklistNotes, holdPinned, labelTag, listRequestName, pickLabelColor, linkTarget, noteFileName, noteToPatch, parseCardNote, parseIndex, parseNote, planIndexMoves, renderBoardNote, renderCard, renderCardNote, renderGuideNote, renderIndex, renderArchiveNote, renderListNote, safeName, splitPatch, unlink, wikiLink } from './format'
+import { BoardCtx, LABEL_COLORS, Missing, Yaml, cardOrder, checklistNotes, depChanges, holdPinned, labelTag, listRequestName, pickLabelColor, linkTarget, noteFileName, noteToPatch, parseCardNote, parseIndex, parseNote, planIndexMoves, renderBoardNote, renderCard, renderCardNote, renderGuideNote, renderIndex, renderArchiveNote, renderListNote, safeName, splitPatch, unlink, wikiLink } from './format'
 import { confirmArchive } from './confirm'
 import { ColorGroup, allColorGroups, mergeColorGroups, sameGroups, withArchiveFilter } from './graph'
-import type { BHCard, BHEvent, BHLabel, BHList, BHNote, BHSnapshot, CardPatch } from './types'
+import type { BHCard, BHCloudFile, BHCommit, BHDep, BHEvent, BHField, BHLabel, BHList, BHNote, BHSnapshot, CardPatch } from './types'
 
 // Obsidian's core graph plugin isn't in the public API; only these parts are used, and each is checked first.
 interface GraphPluginLike { options: { colorGroups?: unknown; search?: unknown }; saveOptions(): void }
@@ -66,7 +66,13 @@ export type Status = { text: string; error?: boolean }
 /** What came of a card change: the card as the server now has it, the fields it refused, and why. */
 interface Sent { card: BHCard; refused: string[]; reasons: string[] }
 
-const TEXT_FIELDS = ['name', 'desc', 'checklists', 'links'] // refused edits to these are kept in _conflicts/
+const TEXT_FIELDS = ['name', 'desc', 'checklists', 'links', 'fields'] // refused edits to these are kept in _conflicts/
+
+/** the list with one item replaced or added, or taken out */
+function patched<T extends { id: string }>(items: T[] | undefined, ev: BHEvent): T[] {
+  const rest = (items ?? []).filter((x) => x.id !== ev.data.id)
+  return ev.op === 'upsert' ? [...rest, ev.data as unknown as T] : rest
+}
 
 export class SyncEngine {
   private boards = new Map<string, BoardState>()
@@ -198,7 +204,11 @@ export class SyncEngine {
   /** 401/402: stop everything and say why. Returns true if it was one of those. */
   private handleFatal(e: unknown): boolean {
     if (!(e instanceof ApiError)) return false
-    if (e.status === 402) {
+    const twoFactor = e.status === 403 && (e.body as { code?: string } | null)?.code === '2fa_required'
+    if (twoFactor) {
+      this.paused = 'paused — turn on two-factor sign-in in BoardHydra'
+      new Notice('BoardHydra: ' + e.message, 12000)
+    } else if (e.status === 402) {
       this.paused = 'paused — Obsidian sync needs BoardHydra Pro'
       new Notice('BoardHydra: Obsidian sync is part of Pro. Upgrade at boardhydra.com, then choose Sync now.', 10000)
     } else if (e.status === 401) {
@@ -224,7 +234,28 @@ export class SyncEngine {
     const paths = this.listPaths(st)
     return {
       lists: st.snap.lists, labels: st.snap.labels, members: st.snap.members,
+      fields: st.snap.fields, deps: st.snap.deps, cloudFiles: st.snap.cloudFiles, commits: st.snap.commits,
+      cardLink: (id: string) => (st.cards.has(id) ? this.cardLink(st, id) : undefined),
+      findCard: (target: string) => this.findCard(st, target),
       listLink: (l: BHList) => { const p = paths.get(l.id); return p ? wikiLink(p.replace(/\.md$/, ''), l.name) : l.name },
+    }
+  }
+
+  /** the card a link target (a note's path or file name) or a card name points at */
+  private findCard(st: BoardState, target: string): string | undefined {
+    const t = target.replace(/\.md$/, '').toLowerCase()
+    for (const [id, p] of this.pathById) {
+      const path = p.replace(/\.md$/, '').toLowerCase()
+      if (st.cards.has(id) && (path === t || path.endsWith('/' + t))) return id
+    }
+    return [...st.cards.values()].find((c) => c.name.toLowerCase() === t || safeName(c.name).toLowerCase() === t)?.id
+  }
+
+  /** the notes of these cards again (what they show about other cards, files or commits changed) */
+  private async refresh(st: BoardState, cardIds: Iterable<string>) {
+    for (const id of new Set(cardIds)) {
+      const c = st.cards.get(id)
+      if (c && !c.closed) await this.applyRemote(st, c)
     }
   }
 
@@ -271,6 +302,7 @@ export class SyncEngine {
     for (const [cid, files] of found) local.set(cid, await this.keepOne(st, cid, files))
     for (const [cid, path] of local) this.pathById.set(cid, path)
     for (const c of snap.cards) await this.applyRemote(st, c)
+    await this.refresh(st, (snap.deps ?? []).map((d) => d.idCard)) // every card has its note now, so links can point at them
     for (const [cid, path] of local) if (!st.cards.has(cid)) await this.archiveLocal(cid, path)
     // notes on cards
     const nd = this.app.vault.getAbstractFileByPath(this.notesDir(st))
@@ -657,9 +689,30 @@ export class SyncEngine {
           const p = this.pathById.get(ev.data.id)
           if (p) await this.archiveLocal(ev.data.id, p)
         } else {
+          const renamed = st.cards.get(ev.data.id)?.name !== (ev.data as BHCard).name
           await this.applyRemote(st, ev.data as BHCard)
+          // cards waiting for it link to its new name
+          if (renamed) await this.refresh(st, (st.snap.deps ?? []).filter((d) => d.idBlocker === ev.data.id).map((d) => d.idCard))
         }
         this.scheduleIndex(st)
+        break
+      case 'field':
+        st.snap.fields = patched<BHField>(st.snap.fields, ev)
+        if (ev.op === 'delete') for (const c of st.cards.values()) delete c.fields?.[ev.data.id]
+        await this.rerender(st)
+        break
+      case 'dep': {
+        st.snap.deps = patched<BHDep>(st.snap.deps, ev)
+        if (ev.data.idCard) await this.refresh(st, [ev.data.idCard])
+        break
+      }
+      case 'cloudfile':
+        st.snap.cloudFiles = patched<BHCloudFile>(st.snap.cloudFiles, ev)
+        if (ev.data.idCard) await this.refresh(st, [ev.data.idCard])
+        break
+      case 'commit':
+        st.snap.commits = patched<BHCommit>(st.snap.commits, ev)
+        if (ev.data.idCard) await this.refresh(st, [ev.data.idCard])
         break
       case 'note':
         if (ev.op === 'delete') await this.removeLocalNote(ev.data.id)
@@ -783,7 +836,9 @@ export class SyncEngine {
       await this.makeMissing(st, result.missing)
       result = read()
     }
-    const { patch, warnings, held } = result
+    const { patch, held } = result
+    const deps = depChanges(parsed, card, this.ctx(st))
+    const warnings = [...result.warnings, ...deps.warnings]
     if (warnings.length) new Notice('BoardHydra: ' + warnings.join(' · '), 8000)
 
     if (!card) {
@@ -801,6 +856,8 @@ export class SyncEngine {
             created = sent.card
             if (sent.reasons.length) new Notice(`BoardHydra: added “${created.name}” without a pin — ${sent.reasons.join(' · ')}`, 12000)
           }
+          const waiting = await this.sendDeps(st, created.id, deps)
+          if (waiting.length) new Notice(`BoardHydra: “${created.name}”: ${waiting.join(' · ')}`, 12000)
         } finally {
           // even if pinning failed, the note must get its card's id, or the next save would make a second card
           await this.applyRemote(st, created)
@@ -813,6 +870,16 @@ export class SyncEngine {
     }
 
     const heldNotice = () => { if (held) new Notice(`BoardHydra: “${card.name}” is pinned. Set \`pinned: false\` to move it.`, 10000) }
+
+    const waits = deps.add.length + deps.remove.length > 0
+    if (!Object.keys(patch).length && waits) {
+      const reasons = await this.sendDeps(st, card.id, deps)
+      this.pending.delete(card.id)
+      await this.applyRemote(st, st.cards.get(card.id) ?? card)
+      heldNotice()
+      if (reasons.length) new Notice(`BoardHydra: “${card.name}”: ${reasons.join(' · ')}. That change was undone.`, 12000)
+      return
+    }
     if (!Object.keys(patch).length) {
       // nothing the card holds changed (maybe only spacing): leave the note alone, unless a move was held back
       if (held) {
@@ -824,7 +891,8 @@ export class SyncEngine {
     }
     const ifUpdatedAt = typeof parsed.fm.bh_updated === 'string' ? parsed.fm.bh_updated : card.dateLastActivity
     try {
-      const { card: updated, refused, reasons } = await this.sendPatch(st, card, { ...patch, ifUpdatedAt })
+      const { card: updated, refused, reasons: why } = await this.sendPatch(st, card, { ...patch, ifUpdatedAt })
+      const reasons = [...why, ...(await this.sendDeps(st, card.id, deps))]
       const lostText = refused.some((k) => TEXT_FIELDS.includes(k))
       if (lostText) await this.saveConflict(st, f, text)
       this.pending.delete(card.id)
@@ -840,6 +908,33 @@ export class SyncEngine {
       await this.applyRemote(st, theirs)
       new Notice(`BoardHydra: “${card.name}” changed in BoardHydra too. Your version is in ${CONFLICTS}/ — the note now shows the BoardHydra version.`, 12000)
     }
+  }
+
+  /** Starts and stops what a card waits for. Returns why BoardHydra refused any of it (a loop, no permission). */
+  private async sendDeps(st: BoardState, cardId: string, changes: { add: string[]; remove: string[] }): Promise<string[]> {
+    const reasons = new Set<string>()
+    const board = () => this.boards.get(st.id) ?? st // it may be loaded again while we wait
+    const attempt = async (job: () => Promise<void>) => {
+      try { await job() } catch (e) {
+        if (!(e instanceof ApiError) || ![400, 403, 404].includes(e.status)) throw e
+        reasons.add(e.message)
+      }
+    }
+    for (const blocker of changes.remove) { // first, so swapping two can't look like a loop
+      await attempt(async () => {
+        await this.api.removeBlocker(cardId, blocker)
+        const b = board()
+        b.snap.deps = (b.snap.deps ?? []).filter((d) => !(d.idCard === cardId && d.idBlocker === blocker))
+      })
+    }
+    for (const blocker of changes.add) {
+      await attempt(async () => {
+        const dep = await this.api.addBlocker(cardId, blocker)
+        const b = board()
+        b.snap.deps = [...(b.snap.deps ?? []).filter((d) => d.id !== dep.id), dep]
+      })
+    }
+    return [...reasons]
   }
 
   /**

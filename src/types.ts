@@ -36,8 +36,32 @@ export interface BHCard {
   dueComplete: boolean
   checklists: BHChecklist[] | null
   links: BHLink[] | null
+  /** custom field values by field id: text, number, true, a date "2026-11-30" or a choice's option id */
+  fields?: Record<string, unknown>
+  /** every member on the card signs off before it can be completed */
+  signoff?: boolean
+  signoffs?: { idMember: string; at: string }[]
   dateLastActivity: string
 }
+
+/** a board's custom field */
+export interface BHField {
+  id: string
+  idBoard: string
+  name: string
+  kind: 'text' | 'number' | 'select' | 'date' | 'checkbox'
+  options?: { id: string; name: string }[]
+  pos: number
+}
+
+/** a card that waits for another one on the same board */
+export interface BHDep { id: string; idBoard: string; idCard: string; idBlocker: string }
+
+/** a Google Drive file on a card (a name and a link; the file stays in Drive) */
+export interface BHCloudFile { id: string; idCard: string; idBoard: string; name: string; url: string }
+
+/** a GitHub commit pinned to a card */
+export interface BHCommit { id: string; idCard: string; idBoard: string; url: string; title?: string }
 
 /** a note on a card, by one person */
 export interface BHNote {
@@ -58,9 +82,13 @@ export interface BHSnapshot {
   labels: BHLabel[]
   members: BHMember[]
   notes?: BHNote[]
+  fields?: BHField[]
+  deps?: BHDep[]
+  cloudFiles?: BHCloudFile[]
+  commits?: BHCommit[]
 }
 
-export interface BHEvent { type: string; op: 'upsert' | 'delete'; data: { id: string }; origin?: string }
+export interface BHEvent { type: string; op: 'upsert' | 'delete'; data: { id: string; idCard?: string }; origin?: string }
 
 /** The fields of a card a note can change (sent as a PATCH). */
 export interface CardPatch {
@@ -77,5 +105,7 @@ export interface CardPatch {
   dueComplete?: boolean
   checklists?: BHChecklist[]
   links?: BHLink[]
+  fields?: Record<string, unknown> // only the fields that change; null clears one
+  signoff?: boolean
   ifUpdatedAt?: string
 }

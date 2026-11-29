@@ -14,6 +14,13 @@
 //   done: false
 //   pinned: true                (only on a pinned card, which stays at the top of its list; `pinned: false` unpins it)
 //   new_labels: [{ name: High priority, color: orange }]   (optional: name and color for a bh/ tag the board lacks)
+//   Priority: High              (one property per custom field of the board, by the field's name)
+//   bh_fields: [Priority]       (which properties are fields, so renamed or deleted ones can be removed)
+//   waits_for: ["[[Other card]]"]   (cards this one waits for)
+//   signoff: true               (only on a card that needs every member's sign-off)
+//   bh_signed_off: ["[[Sam Lee]]"]  (who has signed; read-only)
+//   bh_drive: [https://…]       (Google Drive files on the card; read-only)
+//   bh_commits: [https://…]     (pinned GitHub commits; read-only)
 //   ---
 //   <description>
 //
@@ -24,7 +31,7 @@
 //   ## Links
 //   - [title](https://…)
 
-import type { BHCard, BHCheckItem, BHChecklist, BHLabel, BHLink, BHList, BHMember, BHNote, CardPatch } from './types'
+import type { BHCard, BHCheckItem, BHChecklist, BHCloudFile, BHCommit, BHDep, BHField, BHLabel, BHLink, BHList, BHMember, BHNote, CardPatch } from './types'
 
 export interface Yaml {
   parse(s: string): unknown
@@ -37,6 +44,14 @@ export interface BoardCtx {
   members: BHMember[]
   /** wiki link for a list's note; without it the list is written by name */
   listLink?: (l: BHList) => string
+  fields?: BHField[]
+  deps?: BHDep[]
+  /** wiki link (or name) for a card, to write what a card waits for */
+  cardLink?: (cardId: string) => string | undefined
+  /** the card a link target or a name points at */
+  findCard?: (target: string) => string | undefined
+  cloudFiles?: BHCloudFile[]
+  commits?: BHCommit[]
 }
 
 /** Tag prefix for labels. Tags without it belong to the user. */
@@ -45,7 +60,79 @@ export const TAG_PREFIX = 'bh/'
 /** Frontmatter keys the plugin writes; everything else in a note's frontmatter is the user's and is kept. */
 // `archived` is set on notes in _archive/; a live card's note drops it (the card was restored)
 // `new_labels` only asks for labels to be made; it's dropped once they exist
-const OWN_KEYS = new Set(['bh_id', 'bh_board', 'bh_updated', 'name', 'list', 'labels', 'tags', 'members', 'start', 'due', 'done', 'pinned', 'archived', 'new_labels'])
+const OWN_KEYS = new Set(['bh_id', 'bh_board', 'bh_updated', 'name', 'list', 'labels', 'tags', 'members', 'start', 'due', 'done', 'pinned', 'archived', 'new_labels',
+  'waits_for', 'signoff', 'bh_signed_off', 'bh_drive', 'bh_commits', 'bh_fields'])
+
+// ---------- custom fields: one property each, under the field's name ----------
+
+// a field with one of these names gets "(field)" added, so it can't collide with the plugin's or Obsidian's own
+const RESERVED = new Set([...OWN_KEYS, 'aliases', 'alias', 'tag', 'cssclasses', 'cssclass'])
+
+/** The property each of a board's fields is written under, in board order. */
+export function fieldKeys(fields: BHField[] = []): { field: BHField; key: string }[] {
+  const used = new Set<string>()
+  return [...fields].sort((a, b) => a.pos - b.pos).map((field) => {
+    const base = field.name.trim() || 'Field'
+    let key = RESERVED.has(base.toLowerCase()) ? `${base} (field)` : base
+    for (let n = 2; used.has(key.toLowerCase()); n++) key = `${base} (${n})`
+    used.add(key.toLowerCase())
+    return { field, key }
+  })
+}
+
+/** A card's value as the note shows it; an unset field is empty (a tick box: false). */
+export function fieldToNote(field: BHField, value: unknown): string | number | boolean {
+  if (field.kind === 'checkbox') return value === true
+  if (field.kind === 'number') return typeof value === 'number' ? value : ''
+  if (typeof value !== 'string') return ''
+  return field.kind === 'select' ? field.options?.find((o) => o.id === value)?.name ?? '' : value
+}
+
+/** What a property asks the field to be (null = no value), or why it can't be. */
+export function fieldFromNote(field: BHField, raw: unknown): { value: unknown; error?: string } {
+  const v: unknown = Array.isArray(raw) ? raw.flat(2).join(', ') : raw
+  const bad = (what: string) => ({ value: null, error: `“${field.name}” needs ${what}` })
+  if (v === null || v === undefined || v === '') return { value: null }
+  if (field.kind === 'checkbox') {
+    const b = asBool(v)
+    return b === undefined ? bad('true or false') : { value: b || null }
+  }
+  if (field.kind === 'number') {
+    const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
+    return Number.isFinite(n) ? { value: n } : bad('a number')
+  }
+  const text = v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v).trim() : ''
+  if (!text) return { value: null }
+  if (field.kind === 'date') return /^\d{4}-\d{2}-\d{2}$/.test(text) ? { value: text } : bad('a date like 2026-11-30')
+  if (field.kind === 'select') {
+    const name = unlink(text)
+    const option = field.options?.find((o) => o.name === name) ?? field.options?.find((o) => lc(o.name) === lc(name))
+    return option ? { value: option.id } : bad(`one of: ${(field.options ?? []).map((o) => o.name).join(', ')}`)
+  }
+  return { value: text }
+}
+
+// ---------- what a card waits for ----------
+
+/** The cards to start and stop waiting for, so the card matches the note's `waits_for`. A missing property changes nothing. */
+export function depChanges(parsed: ParsedNote, card: BHCard | null, ctx: BoardCtx): { add: string[]; remove: string[]; warnings: string[] } {
+  if (!('waits_for' in parsed.fm)) return { add: [], remove: [], warnings: [] }
+  const raw: unknown = parsed.fm.waits_for
+  const entries: unknown[] = Array.isArray(raw) ? raw : typeof raw === 'string' && raw.trim() ? [raw] : []
+  const current = card ? (ctx.deps ?? []).filter((d) => d.idCard === card.id).map((d) => d.idBlocker) : []
+  const wanted: string[] = []
+  const warnings: string[] = []
+  for (const e of entries) {
+    const target = linkTarget(e)
+    if (!target) continue
+    const id = ctx.findCard?.(target)
+    if (!id) warnings.push(`No card on this board matches “${target}”`)
+    else if (id !== card?.id && !wanted.includes(id)) wanted.push(id)
+  }
+  // with a link that can't be matched, nothing is taken away: it may be the very card that's already there
+  const remove = warnings.length ? [] : current.filter((id) => !wanted.includes(id))
+  return { add: wanted.filter((id) => !current.includes(id)), remove, warnings }
+}
 
 /** Label colors anyone can use (the others are unlocked in BoardHydra's Shop). */
 export const LABEL_COLORS = ['green', 'yellow', 'orange', 'red', 'purple', 'blue', 'sky', 'lime', 'pink', 'black']
@@ -123,7 +210,28 @@ export function renderCard(c: BHCard, ctx: BoardCtx, yaml: Yaml, existing: Recor
   fm.due = c.due ?? ''
   fm.done = c.dueComplete
   if (c.pinned) fm.pinned = true
-  for (const [k, v] of Object.entries(existing)) if (!OWN_KEYS.has(k)) fm[k] = v
+  if (c.signoff) {
+    fm.signoff = true
+    fm.bh_signed_off = (c.signoffs ?? []).map((s) => ctx.members.find((m) => m.id === s.idMember)).filter((m): m is BHMember => !!m)
+      .map((m) => wikiLink(safeName(memberName(m)), memberName(m)))
+  }
+  const waits = (ctx.deps ?? []).filter((d) => d.idCard === c.id).map((d) => ctx.cardLink?.(d.idBlocker)).filter((x): x is string => !!x)
+  if (waits.length) fm.waits_for = waits
+  const drive = (ctx.cloudFiles ?? []).filter((f) => f.idCard === c.id).map((f) => f.url)
+  if (drive.length) fm.bh_drive = drive
+  const commits = (ctx.commits ?? []).filter((x) => x.idCard === c.id).map((x) => x.url)
+  if (commits.length) fm.bh_commits = commits
+  const before = asList(existing.bh_fields) // properties that were fields last time
+  const managed: string[] = []
+  for (const { field, key } of fieldKeys(ctx.fields)) {
+    const value = c.fields?.[field.id] ?? null
+    // a property of your own with a field's name stays while the card has no value, so nothing you wrote is lost
+    const yours = value === null && !before.includes(key) && existing[key] !== undefined && existing[key] !== null && existing[key] !== ''
+    fm[key] = yours ? existing[key] : fieldToNote(field, value)
+    if (!yours) managed.push(key)
+  }
+  if (managed.length) fm.bh_fields = managed
+  for (const [k, v] of Object.entries(existing)) if (!OWN_KEYS.has(k) && !(k in fm) && !before.includes(k)) fm[k] = v
   const parts: string[] = [`---\n${yaml.stringify(fm).trimEnd()}\n---\n`]
   const desc = (c.desc ?? '').trim()
   if (desc) parts.push(desc + '\n')
@@ -369,6 +477,18 @@ export function noteToPatch(parsed: ParsedNote, basename: string, card: BHCard |
   // only an explicit true or false counts: a note without the property says nothing about the pin
   const pin = asBool(fm.pinned)
   if (pin !== undefined && pin !== !!card?.pinned) p.pinned = pin
+
+  const sign = asBool(fm.signoff)
+  if (sign !== undefined && sign !== !!card?.signoff) p.signoff = sign
+
+  const values: Record<string, unknown> = {}
+  for (const { field, key } of fieldKeys(ctx.fields)) {
+    if (!(key in fm)) continue
+    const r = fieldFromNote(field, fm[key])
+    if (r.error) warnings.push(r.error)
+    else if (!eq(r.value, card?.fields?.[field.id] ?? null)) values[field.id] = r.value
+  }
+  if (Object.keys(values).length) p.fields = values
 
   const cls = toChecklists(parsed.checklists, card, genId)
   if (!card ? cls.length > 0 : !eq(normChecklists(cls), normChecklists(card.checklists))) p.checklists = cls
