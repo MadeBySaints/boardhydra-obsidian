@@ -1,6 +1,6 @@
 import { App, Notice, TAbstractFile, TFile, TFolder, normalizePath, parseYaml, stringifyYaml } from 'obsidian'
 import { Api, ApiError } from './api'
-import { BoardCtx, LABEL_COLORS, Missing, Yaml, cardOrder, checklistNotes, depChanges, holdPinned, labelTag, listRequestName, pickLabelColor, linkTarget, noteFileName, noteToPatch, parseCardNote, parseIndex, parseNote, planIndexMoves, renderBoardNote, renderCard, renderCardNote, renderGuideNote, renderIndex, renderArchiveNote, renderListNote, safeName, splitPatch, unlink, wikiLink } from './format'
+import { BoardCtx, LABEL_COLORS, Missing, Yaml, cardOrder, checklistNotes, depChanges, holdPinned, labelTag, listRequestName, pickLabelColor, folderRename, moveUnder, linkTarget, noteFileName, noteToPatch, parseCardNote, parseIndex, parseNote, planIndexMoves, renderBoardNote, renderCard, renderCardNote, renderGuideNote, renderIndex, renderArchiveNote, renderListNote, safeName, splitPatch, unlink, wikiLink } from './format'
 import { confirmArchive } from './confirm'
 import { ColorGroup, allColorGroups, mergeColorGroups, sameGroups, withArchiveFilter } from './graph'
 import type { BHCard, BHCloudFile, BHCommit, BHDep, BHEvent, BHField, BHLabel, BHList, BHNote, BHSnapshot, CardPatch } from './types'
@@ -22,7 +22,8 @@ export interface Settings {
   userName: string
   boards: string[] // board ids to sync
   root: string // vault folder for everything
-  folders: Record<string, string> // board id → its folder name (kept when the board is renamed)
+  folders: Record<string, string> // board id → its folder name (follows a rename in BoardHydra while renameFolders is on)
+  renameFolders: boolean // rename a board's folder (and its board note) when the board is renamed in BoardHydra
   clientId: string
   kanban: boolean // also write <board>/_Kanban.md (Kanban plugin format; it links to every card)
   checklists: boolean // write <board>/Checklists/<card>/… : one note per checklist and item, for the graph
@@ -96,7 +97,7 @@ export class SyncEngine {
   private stopped = false
   paused = ''
 
-  constructor(private app: App, private api: Api, private s: () => Settings, private onStatus: (st: Status) => void) {}
+  constructor(private app: App, private api: Api, private s: () => Settings, private onStatus: (st: Status) => void, private save: () => Promise<void> = () => Promise.resolve()) {}
 
   private root() { return normalizePath(this.s().root || 'BoardHydra') }
 
@@ -201,16 +202,19 @@ export class SyncEngine {
     this.onStatus({ text: all.length && live === all.length ? `BoardHydra: live${rem}` : `BoardHydra: synced${rem}` })
   }
 
-  /** 401/402: stop everything and say why. Returns true if it was one of those. */
+  /** 401/402, a suspended account, or an organization waiting on two-factor: stop everything and say why. Returns true if it was one of those. */
   private handleFatal(e: unknown): boolean {
     if (!(e instanceof ApiError)) return false
-    const twoFactor = e.status === 403 && (e.body as { code?: string } | null)?.code === '2fa_required'
-    if (twoFactor) {
+    const code = e.status === 403 ? (e.body as { code?: string } | null)?.code : undefined
+    if (code === '2fa_required') {
       this.paused = 'paused — turn on two-factor sign-in in BoardHydra'
       new Notice('BoardHydra: ' + e.message, 12000)
+    } else if (code === 'suspended') {
+      this.paused = 'paused — this BoardHydra account is suspended'
+      new Notice('BoardHydra: ' + e.message, 12000)
     } else if (e.status === 402) {
-      this.paused = 'paused — Obsidian sync needs BoardHydra Pro'
-      new Notice('BoardHydra: Obsidian sync is part of Pro. Upgrade at boardhydra.com, then choose Sync now.', 10000)
+      this.paused = 'paused — Obsidian sync needs a paid BoardHydra plan'
+      new Notice('BoardHydra: ' + e.message + '. Then choose Sync now.', 10000)
     } else if (e.status === 401) {
       this.paused = 'disconnected — connect again in settings'
       new Notice('BoardHydra: this vault was disconnected. Connect again in the plugin settings.', 10000)
@@ -282,8 +286,49 @@ export class SyncEngine {
     }
   }
 
+  /**
+   * The board was renamed in BoardHydra: give its folder and board note the new name, so the vault matches. The
+   * cards, lists and notes inside keep their places (Obsidian fixes links if it's set to). Skipped when something
+   * else already has the new name, or only the case changed; the folder then keeps its name.
+   */
+  private async followRename(snap: BHSnapshot) {
+    const s = this.s()
+    const id = snap.board.id
+    const cur = s.folders[id]
+    if (!cur || s.renameFolders === false) return
+    const root = this.app.vault.getAbstractFileByPath(this.root())
+    const dir = this.app.vault.getAbstractFileByPath(normalizePath(`${this.root()}/${cur}`))
+    if (!(root instanceof TFolder) || !(dir instanceof TFolder)) return
+    const want = folderRename(cur, snap.board.name, root.children.map((f) => (f instanceof TFile ? f.basename : f.name)))
+    if (!want) return
+    const to = normalizePath(`${this.root()}/${want}`)
+    const note = this.app.vault.getAbstractFileByPath(normalizePath(`${this.root()}/${cur}.md`))
+    const noteTo = normalizePath(`${this.root()}/${want}.md`)
+    // what we rename is not the user moving notes: each file's rename event is ours
+    const mine: string[] = []
+    const walk = (d: TFolder) => { for (const c of d.children) { if (c instanceof TFolder) walk(c); else mine.push(moveUnder(c.path, dir.path, to)) } }
+    walk(dir)
+    if (note instanceof TFile) mine.push(noteTo)
+    for (const p of mine) this.selfMoves.add(p)
+    const from = dir.path
+    try {
+      await this.app.fileManager.renameFile(dir, to)
+      if (note instanceof TFile) await this.app.fileManager.renameFile(note, noteTo)
+    } catch (e) {
+      for (const p of mine) this.selfMoves.delete(p)
+      console.warn('BoardHydra: couldn’t rename a board’s folder', e)
+      return
+    }
+    for (const [cid, p] of this.pathById) this.pathById.set(cid, moveUnder(p, from, to))
+    for (const [nid, p] of this.notePaths) this.notePaths.set(nid, moveUnder(p, from, to))
+    s.folders[id] = want
+    await this.save()
+    new Notice(`BoardHydra: renamed the folder “${cur}” to “${want}” to match the board.`)
+  }
+
   async syncBoard(id: string) {
     const snap = await this.api.snapshot(id)
+    await this.followRename(snap)
     const prev = this.boards.get(id)
     const st: BoardState = { id, snap, cards: new Map(snap.cards.map((c) => [c.id, c])), notes: new Map((snap.notes ?? []).map((n) => [n.id, n])), folder: this.boardFolder(snap), live: prev?.live ?? false, abort: prev?.abort, poll: prev?.poll }
     this.boards.set(id, st)
@@ -970,7 +1015,8 @@ export class SyncEngine {
   private async refusal(e: unknown, patch: CardPatch): Promise<string> {
     if (!(e instanceof ApiError)) throw e
     const conflict = e.status === 409 && !!(e.body as { card?: BHCard } | null)?.card
-    if (e.status === 403 || e.status === 422 || (e.status === 409 && !conflict)) return e.message
+    // 400: the server won't take it as written (checklists that aren't a list, or are far too big, a bad field value)
+    if (e.status === 400 || e.status === 403 || e.status === 422 || (e.status === 409 && !conflict)) return e.message
     if (e.status !== 402 || patch.pinned !== true) throw e
     // 402 means "no pin left", but also "Pro lapsed", which answers every call that way: only that stops the sync
     try {

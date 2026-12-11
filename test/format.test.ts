@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { parse, stringify } from 'yaml'
-import { LABEL_COLORS, checklistNotes, labelTag, listRequestName, newLabels, noteToPatch, pickLabelColor, parseIndex, parseNote, posBetween, renderBoardNote, renderCard, renderGuideNote, renderIndex, renderListNote, safeName, unlink, holdPinned, planIndexMoves, splitPatch, depChanges, fieldKeys, fieldFromNote } from '../src/format'
+import { LABEL_COLORS, checklistNotes, labelTag, listRequestName, newLabels, noteToPatch, pickLabelColor, parseIndex, parseNote, posBetween, renderBoardNote, renderCard, renderGuideNote, renderIndex, renderListNote, safeName, unlink, holdPinned, planIndexMoves, splitPatch, depChanges, fieldKeys, fieldFromNote, folderRename, moveUnder } from '../src/format'
 import type { BHCard } from '../src/types'
 
 const yaml = { parse: (s: string) => parse(s), stringify: (o: any) => stringify(o) }
@@ -463,3 +463,22 @@ test('waits_for adds and removes; an unmatched link removes nothing', () => {
   assert.equal(other.id, 'c2')
 })
 
+
+test('a renamed board gets a new folder name unless that would clash', () => {
+  assert.equal(folderRename('Plan', 'Roadmap', ['Plan', 'Other', 'Other']), 'Roadmap')
+  assert.equal(folderRename('Plan', 'Q1/Q2: plan', []), 'Q1-Q2- plan') // a safe file name
+  assert.equal(folderRename('Plan', 'Plan', ['Plan']), null) // unchanged
+  assert.equal(folderRename('Plan', 'PLAN', ['Plan']), null) // only the case: Windows and macOS can't tell
+  assert.equal(folderRename('Plan', 'Roadmap', ['roadmap']), null) // another board's folder (or a note) has it
+  assert.equal(folderRename('Plan', 'Roadmap', ['ROADMAP']), null)
+  assert.equal(folderRename('', 'Roadmap', []), null) // never synced: nothing to rename
+  assert.equal(folderRename('Plan', '   ', []), 'Untitled')
+})
+
+test('paths inside a renamed folder follow it', () => {
+  assert.equal(moveUnder('BoardHydra/Plan', 'BoardHydra/Plan', 'BoardHydra/Roadmap'), 'BoardHydra/Roadmap')
+  assert.equal(moveUnder('BoardHydra/Plan/Card.md', 'BoardHydra/Plan', 'BoardHydra/Roadmap'), 'BoardHydra/Roadmap/Card.md')
+  assert.equal(moveUnder('BoardHydra/Plan/Lists/To do.md', 'BoardHydra/Plan', 'BoardHydra/Roadmap'), 'BoardHydra/Roadmap/Lists/To do.md')
+  assert.equal(moveUnder('BoardHydra/Planning/Card.md', 'BoardHydra/Plan', 'BoardHydra/Roadmap'), 'BoardHydra/Planning/Card.md') // a longer name isn't inside
+  assert.equal(moveUnder('Other/Card.md', 'BoardHydra/Plan', 'BoardHydra/Roadmap'), 'Other/Card.md')
+})

@@ -152,6 +152,24 @@ export function safeName(name: string): string {
   return s || 'Untitled'
 }
 
+/**
+ * The folder name a board should have after it was renamed in BoardHydra, or null to keep the current one: the name
+ * is the same apart from case (file names ignore case on Windows and macOS), or something in the root folder
+ * already has it. `taken` is every name there (folders, and notes without .md), the board's own included.
+ */
+export function folderRename(current: string, boardName: string, taken: string[]): string | null {
+  const want = safeName(boardName)
+  const low = want.toLowerCase()
+  if (!current || low === current.toLowerCase()) return null
+  return taken.some((n) => n.toLowerCase() === low) ? null : want
+}
+
+/** `path` after the folder `from` was renamed to `to` (unchanged when it isn't inside it) */
+export function moveUnder(path: string, from: string, to: string): string {
+  if (path === from) return to
+  return path.startsWith(from + '/') ? to + path.slice(from.length) : path
+}
+
 export function splitFrontmatter(text: string): { fm: string | null; body: string } {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text)
   if (!m) return { fm: null, body: text }

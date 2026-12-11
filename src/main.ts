@@ -12,6 +12,7 @@ const DEFAULTS: Settings = {
   boards: [],
   root: 'BoardHydra',
   folders: {},
+  renameFolders: true,
   clientId: '',
   kanban: false,
   checklists: true,
@@ -36,7 +37,7 @@ export default class BoardHydraPlugin extends Plugin {
     }
     this.api = new Api(() => this.settings.server, () => this.settings.key, this.settings.clientId)
     this.statusEl = this.addStatusBarItem()
-    this.engine = new SyncEngine(this.app, this.api, () => this.settings, (st) => this.setStatus(st))
+    this.engine = new SyncEngine(this.app, this.api, () => this.settings, (st) => this.setStatus(st), () => this.saveSettings())
     this.addSettingTab(new BoardHydraSettingTab(this.app, this))
 
     this.registerObsidianProtocolHandler('boardhydra', (params) => {
@@ -153,7 +154,7 @@ class BoardHydraSettingTab extends PluginSettingTab {
     const s = p.settings
     if (key === 'root') s.root = String(value).trim() || DEFAULTS.root
     else if (key === 'server') s.server = String(value).trim() || DEFAULTS.server
-    else if (key === 'kanban' || key === 'checklists' || key === 'graphColors' || key === 'hideArchived' || key === 'guide' || key === 'createFromNotes') s[key] = value === true
+    else if (key === 'kanban' || key === 'checklists' || key === 'graphColors' || key === 'hideArchived' || key === 'guide' || key === 'createFromNotes' || key === 'renameFolders') s[key] = value === true
     else return
     await p.saveSettings()
     if (key === 'kanban' || key === 'checklists' || key === 'guide') await p.engine.restart()
@@ -265,6 +266,12 @@ class BoardHydraSettingTab extends PluginSettingTab {
             desc: 'An _AI guide note per board that explains it to an AI working in this vault: lists, labels, members, how the notes work, and the API. Refreshed every few hours (one request).',
             aliases: ['ai', 'guide', 'claude', 'codex', 'gemini'],
             control: { type: 'toggle', key: 'guide', defaultValue: DEFAULTS.guide },
+          },
+          {
+            name: 'Rename folders with boards',
+            desc: 'When you rename a board in BoardHydra, its folder and board note here are renamed to match. Off: they keep the name they started with.',
+            aliases: ['folder', 'rename', 'board name'],
+            control: { type: 'toggle', key: 'renameFolders', defaultValue: DEFAULTS.renameFolders },
           },
           {
             name: 'Checklist notes',

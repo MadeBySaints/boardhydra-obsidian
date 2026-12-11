@@ -2,7 +2,7 @@
 
 Sync your [BoardHydra](https://boardhydra.com) boards with your vault, both ways. Each board, list and card becomes
 a note, linked board → lists → cards, so the graph view shows your boards as trees. Labels become `#bh/…` tags.
-Needs BoardHydra **Pro** or **Business**.
+Needs a paid BoardHydra plan: **Pro**, **Business** or **Enterprise**.
 
 ![A card as a note: properties, description and checklist, with its local graph showing the checklist, people, tags and notes around it](images/card-note.png)
 
@@ -96,7 +96,7 @@ The description, in Markdown.
   the board's archive. A pinned card is asked about first.
 - **Archived cards** move to `_archive/` with `archived: true`, linked from the board's `Archived cards` note, so they
   leave their list but stay connected in the graph.
-- **Changes in BoardHydra** show up live.
+- **Changes in BoardHydra** show up live. Renaming a board there renames its folder and board note here too (turn this off under **Rename folders with boards**).
 - **Both changed at once**: the note shows the BoardHydra version, and yours is saved in `_conflicts/`.
 - **A change BoardHydra refuses** (your permissions don't allow it, the card is pinned, it's still waiting for
   sign-offs, or the board has no pin left) is undone in the note, with a notice saying why. The rest of your edit is
@@ -141,11 +141,20 @@ More before/after pictures, of the board, table, calendar, timeline, dashboard a
 
 ## Requests
 Sync uses your plan's API requests: one per board when Obsidian starts, one per change you make. Live updates are free.
-Pro includes 500 requests a day.
+Requests included each day: Pro 500, Business 2,500, Enterprise 20,000.
+
+## Keys and limits
+Each connected vault has its own key, and it counts toward your plan's API keys along with any keys you made yourself
+(Pro 10, Business 25, Enterprise 100). If you're at the limit, connecting a vault says so: remove a key under
+**Account → Plan, billing & API** on the website, then connect again. Reconnecting the same vault replaces its old key.
+
+Sync pauses, with a message in the status bar, if your account is suspended, if your plan no longer includes Obsidian
+sync, or if your organization requires two-factor sign-in and you haven't turned it on. Fix it in BoardHydra, then
+choose **Sync now**.
 
 ## Disclosures
 - **Account required:** you need a BoardHydra account ([boardhydra.com](https://boardhydra.com)).
-- **Payment required:** syncing needs a paid BoardHydra plan, **Pro** or **Business**. The plugin itself is free and open source (MIT).
+- **Payment required:** syncing needs a paid BoardHydra plan, **Pro**, **Business** or **Enterprise**. The plugin itself is free and open source (MIT).
 - **Network use:** the plugin connects only to your BoardHydra server (`boardhydra.com` unless you change **Server** in
   the settings), to read and update your boards and receive live updates. BoardHydra notes which of your boards the vault reads, to
   show it next to those boards. The plugin sends nothing anywhere else, and has no telemetry or ads.
