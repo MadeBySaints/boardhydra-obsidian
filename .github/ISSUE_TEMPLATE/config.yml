@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+- name: Get help on Discord
+  url: https://discord.gg/GJAKtzWs4R
+  about: Ask questions and get help
+- name: Security report (private)
+  url: https://hydrasoftware.dev/contact?reason=security&project=boardhydra-obsidian
+  about: Report a vulnerability privately, never as a public issue

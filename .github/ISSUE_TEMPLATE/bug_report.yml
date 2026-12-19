@@ -1,0 +1,78 @@
+name: Bug report
+description: Something in BoardHydra for Obsidian isn't working
+labels:
+- bug
+body:
+- type: markdown
+  attributes:
+    value: |-
+      **Issues are public.** Don't post passwords, tokens, API keys or personal data, and check screenshots and logs for them first.
+
+      Found a security problem? Don't open an issue: see the [security policy](https://hydrasoftware.dev/security).
+- type: dropdown
+  id: area
+  attributes:
+    label: Where is the problem?
+    options:
+    - Connecting or signing in
+    - Syncing from BoardHydra to the vault
+    - Syncing from the vault to BoardHydra
+    - Notes, properties or folders
+    - Graph view or colors
+    - Settings
+    - Something else
+  validations:
+    required: true
+- type: textarea
+  id: what-happened
+  attributes:
+    label: What happened?
+  validations:
+    required: true
+- type: textarea
+  id: steps
+  attributes:
+    label: Steps to reproduce
+    placeholder: |-
+      1.
+      2.
+      3.
+  validations:
+    required: true
+- type: textarea
+  id: expected
+  attributes:
+    label: What did you expect?
+  validations:
+    required: true
+- type: input
+  id: plugin-version
+  attributes:
+    label: Plugin version
+    description: Settings -> Community plugins
+  validations:
+    required: true
+- type: input
+  id: obsidian-version
+  attributes:
+    label: Obsidian version
+    description: Settings -> General
+  validations:
+    required: true
+- type: dropdown
+  id: platform
+  attributes:
+    label: Platform
+    options:
+    - Windows
+    - macOS
+    - Linux
+    - Android
+    - iOS or iPadOS
+  validations:
+    required: true
+- type: textarea
+  id: extra
+  attributes:
+    label: Screenshots or logs
+    description: 'The developer console (Ctrl+Shift+I, or Cmd+Option+I on macOS) may show an error. Never attach data.json: it holds your key. Remove keys and personal data first.'
